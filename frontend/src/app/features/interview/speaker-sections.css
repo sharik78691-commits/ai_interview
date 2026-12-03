@@ -1,0 +1,99 @@
+/* Manual answer mode: one speaker section per interviewer question. */
+.sec-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.auto-btn {
+  font-weight: 700;
+}
+.auto-btn.on {
+  color: #111;
+  background: #34d399;
+  border-color: #34d399;
+}
+.pause-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.pause-pick select {
+  padding: 3px 6px;
+  font-size: 0.72rem;
+}
+.sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(520px, 52vh);
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(140, 150, 180, 0.55) transparent;
+}
+.section.open {
+  border-style: dashed;
+}
+.section.answered {
+  opacity: 0.85;
+}
+.section .who {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sec-tag {
+  font-size: 0.58rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  letter-spacing: 0.05em;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sec-tag.q { color: #fbbf24; }
+.sec-tag.live { color: #34d399; }
+.sec-tag.busy { color: #a5b4fc; }
+.sec-tag.ok { color: #34d399; }
+.sec-tag.err { color: #f87171; }
+.sec-meta {
+  font-size: 0.62rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.sec-body {
+  margin: 6px 0 8px;
+}
+.sec-body p {
+  margin: 0 0 4px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sec-body.collapsed {
+  max-height: 11.5em;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.sec-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sec-actions .btn-sm {
+  padding: 4px 10px;
+  font-size: 0.72rem;
+}
+.gen-btn {
+  font-weight: 700;
+}
+.sec-remove {
+  margin-left: auto;
+}

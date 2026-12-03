@@ -4,6 +4,7 @@ import { AIInterviewResponse } from '../../core/models/interview.models';
 import { DemoService } from '../../core/services/demo.service';
 import { InterviewComponent, MAX_PAST_HISTORY, MAX_SESSION_SECONDS, groupSentences, splitLabelled } from './interview.component';
 import { SmoothText } from './smooth-text';
+import { SectionTracker } from './question-sections';
 import { SharedView } from '../../core/services/interviewer-audio.service';
 import { EMPTY, Subject } from 'rxjs';
 
@@ -673,5 +674,144 @@ describe('Shared-tab preview caption', () => {
 
   it('is empty when nothing is shared', () => {
     expect(make(null).shareCaption).toBe('');
+  });
+});
+describe('Manual answer mode (web): no auto answers', () => {
+  const make = () => {
+    const c = Object.create(InterviewComponent.prototype) as InterviewComponent;
+    const ws = jasmine.createSpyObj('ws', [
+      'sendInterviewerAudioStart',
+      'sendInterviewerQuestion',
+      'isConnected',
+    ]);
+    ws.isConnected.and.returnValue(true);
+    Object.assign(c, {
+      manualAnswers: true,
+      sectionTracker: new SectionTracker(),
+      expandedSections: new Set<number>(),
+      sectionListEl: null,
+      ws,
+      interim: '',
+      interviewerInterim: '',
+      interimSeq: -1,
+      streamText: '',
+      streamOpen: false,
+      streamHold: null,
+      liveTyped: new SmoothText(),
+      lastInterviewerText: '',
+      responseLength: 'default',
+      thinking: false,
+      audioStatus: '',
+      capturingInterviewer: true,
+      manualQuestion: '',
+      clipQueue: [],
+      audioBusy: false,
+      autoGenerate: false,
+      sectionPauseMs: 2_500,
+      interviewerAudio: { lastVoiceAt: 0 },
+      settings: jasmine.createSpyObj('settings', ['save']),
+    });
+    spyOn(c as unknown as { releaseClipSlot: () => void }, 'releaseClipSlot');
+    return { c, ws };
+  };
+
+  it('shows the latest question on top; merge targets the older one below', () => {
+    const { c } = make();
+    const t = c.sectionTracker as SectionTracker;
+    const a = t.add('What is Java?', 0)!;
+    const b = t.add('What is Kotlin?', 60_000)!;
+    expect(c.sectionsNewestFirst.map((s) => s.id)).toEqual([b.id, a.id]);
+    expect(c.olderSection(b)).toBe(a);
+    expect(c.olderSection(a)).toBeUndefined();
+    expect(c.sections[0].id).toBe(a.id); // tracker order untouched
+  });
+
+  it('a final interviewer transcript becomes a section and never asks the AI', () => {
+    const { c, ws } = make();
+    c.onInterviewerTranscript({ text: 'Consider a ride sharing system.', final: true, seq: 0 });
+    c.onInterviewerTranscript({ text: 'How would you design surge pricing?', final: true, seq: 1 });
+    expect(c.sections.length).toBe(1);
+    expect(c.sections[0].segments.length).toBe(2);
+    expect(c.thinking).toBeFalse();
+    expect(ws.sendInterviewerQuestion).not.toHaveBeenCalled();
+  });
+
+  it('Generate answer sends the WHOLE section once, without a transcript echo', () => {
+    const { c, ws } = make();
+    c.onInterviewerTranscript({ text: 'Line one of a long question.', final: true, seq: 0 });
+    c.onInterviewerTranscript({ text: 'Line two, so what would you do?', final: true, seq: 1 });
+    const id = c.sections[0].id;
+    c.generateForSection(id);
+    c.generateForSection(id); // double click: still one request
+    expect(ws.sendInterviewerQuestion).toHaveBeenCalledOnceWith(
+      'Line one of a long question. Line two, so what would you do?',
+      'default',
+      undefined,
+      false,
+    );
+    expect(c.sections[0].status).toBe('generating');
+    expect(c.thinking).toBeTrue();
+  });
+
+  it('capture start asks the server not to auto-answer', () => {
+    const { c, ws } = make();
+    (c as unknown as { announceCapture(): void }).announceCapture();
+    expect(ws.sendInterviewerAudioStart).toHaveBeenCalledOnceWith('audio/wav', { autoAnswer: false });
+  });
+
+  it('a typed question becomes its own section and is answered', () => {
+    const { c, ws } = make();
+    c.manualQuestion = 'Explain the CAP theorem?';
+    c.generateAnswer();
+    expect(c.sections.length).toBe(1);
+    expect(c.sections[0].status).toBe('generating');
+    expect(ws.sendInterviewerQuestion).toHaveBeenCalledOnceWith('Explain the CAP theorem?', 'default', undefined, false);
+  });
+
+  const audioOf = (c: InterviewComponent) => c.interviewerAudio as unknown as { lastVoiceAt: number };
+
+  it('Auto OFF: the section closes after the pause but is NOT answered', () => {
+    const { c, ws } = make();
+    c.onInterviewerTranscript({ text: 'How does Kafka guarantee ordering?', final: true, seq: 0 });
+    audioOf(c).lastVoiceAt = 1_000;
+    expect(c.checkSectionQuiet(3_400)).toBeNull(); // 2.4 s quiet: still open
+    expect(c.checkSectionQuiet(3_500)?.status).toBe('ready');
+    expect(ws.sendInterviewerQuestion).not.toHaveBeenCalled();
+  });
+
+  it('Auto ON: a finished question is answered once, after the configured pause', () => {
+    const { c, ws } = make();
+    c.toggleAutoGenerate();
+    expect(c.autoGenerate).toBeTrue();
+    c.onPauseChange(4_000);
+    expect(c.sectionPauseMs).toBe(4_000);
+    c.onInterviewerTranscript({ text: 'How does Kafka guarantee ordering?', final: true, seq: 0 });
+    audioOf(c).lastVoiceAt = 1_000;
+    expect(c.checkSectionQuiet(4_000)).toBeNull(); // 3 s < 4 s pause
+    c.checkSectionQuiet(5_000);
+    c.checkSectionQuiet(9_000); // already closed: no second answer
+    expect(ws.sendInterviewerQuestion).toHaveBeenCalledOnceWith(
+      'How does Kafka guarantee ordering?', 'default', undefined, false,
+    );
+    expect(c.sections[0].status).toBe('generating');
+  });
+
+  it('Auto ON: never closes while the rest of the speech is still being transcribed', () => {
+    const { c, ws } = make();
+    c.autoGenerate = true;
+    c.onInterviewerTranscript({ text: 'Design a URL shortener that', final: true, seq: 0 });
+    audioOf(c).lastVoiceAt = 1_000;
+    (c as unknown as { audioBusy: boolean }).audioBusy = true; // next clip in flight
+    expect(c.checkSectionQuiet(60_000)).toBeNull();
+    expect(ws.sendInterviewerQuestion).not.toHaveBeenCalled();
+  });
+
+  it('Auto ON: small talk is not answered', () => {
+    const { c, ws } = make();
+    c.autoGenerate = true;
+    c.onInterviewerTranscript({ text: 'Okay, thank you.', final: true, seq: 0 });
+    audioOf(c).lastVoiceAt = 1_000;
+    expect(c.checkSectionQuiet(10_000)?.status).toBe('ready');
+    expect(ws.sendInterviewerQuestion).not.toHaveBeenCalled();
   });
 });

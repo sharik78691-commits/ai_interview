@@ -23,6 +23,12 @@ Message types from the browser:
                                                         when the handshake says
                                                         liveAnswers
   {type: "interviewer_audio_start"|"interviewer_audio_stop"}
+                                                     -> start may carry
+                                                        autoAnswer:false = manual
+                                                        answer mode: audio is only
+                                                        transcribed, never answered
+  {type: "interviewer_question", text, echo?}        -> answer this text (echo:false
+                                                        skips the stt_transcript echo)
   {type: "reset"} | {type: "ping"}
 
 Messages to the browser:
@@ -485,6 +491,10 @@ async def ws_interview(websocket: WebSocket) -> None:
     audio_buffer = bytearray()
     audio_mime = "audio/webm"
     interviewer_capturing = False
+    #: False = manual answer mode (web client): interviewer audio is only
+    #: transcribed; the user picks which question to answer
+    #: (interviewer_question). Set per capture by interviewer_audio_start.
+    auto_answer = True
 
     # Live-transcript lane: provisional text while the interviewer is still
     # talking. Its own provider instance makes ONE attempt per snapshot, so a
@@ -558,7 +568,7 @@ async def ws_interview(websocket: WebSocket) -> None:
         async def _on_live_text(text: str, final: bool) -> None:
             # Track the words BEFORE showing them: a pause the client reports
             # after seeing this text must find it already in the tracker.
-            track = live_answers and interviewer_capturing
+            track = live_answers and interviewer_capturing and auto_answer
             question = live_turns.update(text, final) if track else None
             try:
                 await websocket.send_json({"type": "stt_live", "text": text, "final": final})
@@ -1016,6 +1026,14 @@ async def ws_interview(websocket: WebSocket) -> None:
         await websocket.send_json(final_frame)
         outcome["final"] = True
 
+        if not auto_answer:
+            # Manual answer mode: show the transcript only; the user decides
+            # which (possibly very long) question to answer.
+            await websocket.send_json(
+                {"type": "status", "status": "listening", "message": "listening... (transcribed)"}
+            )
+            return
+
         # The live stream heard this speech and answers (or holds) it itself:
         # judging the clip too would answer the same question twice.
         if live_answers and seq is not None and await _live_owns_clip(seq, flushed_at):
@@ -1323,6 +1341,10 @@ async def ws_interview(websocket: WebSocket) -> None:
         already answered is a duplicate even though the wording differs.
         """
         nonlocal last_activity
+        if source is not None and not auto_answer:
+            # Manual answer mode: interviewer audio never answers by itself
+            # (also covers held-question timers started before the switch).
+            return False
         last_activity = time.monotonic()
         if len(question) > MAX_QUESTION_CHARS:
             question = question[-MAX_QUESTION_CHARS:]
@@ -1423,6 +1445,8 @@ async def ws_interview(websocket: WebSocket) -> None:
             logger.exception("[ws user=%s] live answering failed", user_id)
 
     async def _live_pause(after_cut: bool) -> None:
+        if not auto_answer:
+            return
         await _after_live_decision(live_turns.pause(), after_cut)
 
     async def _live_settle(gen: int) -> None:
@@ -1578,6 +1602,11 @@ async def ws_interview(websocket: WebSocket) -> None:
             # ---- Interviewer audio lifecycle ----
             elif mtype == "interviewer_audio_start":
                 interviewer_capturing = True
+                # Additive field: older clients omit it and keep auto answers.
+                manual = msg.get("autoAnswer") is False
+                if manual and auto_answer:
+                    buffer = QuestionBuffer()  # nothing half-held may answer later
+                auto_answer = not manual
                 audio_buffer = bytearray()
                 live_turns.reset()
                 last_flush_at = time.monotonic()
@@ -1609,10 +1638,11 @@ async def ws_interview(websocket: WebSocket) -> None:
                     clip = bytes(audio_buffer)
                     audio_buffer = bytearray()
                     _spawn_clip(clip, audio_mime, None, None, clip_seq, stop_at)
-                if live_answers:
+                if live_answers and auto_answer:
                     # No more audio reaches the stream, so its turn never
                     # closes by itself: judge what it heard now.
                     await _answer_live(live_turns.close(), after_cut=False)
+                if live_answers:
                     live_turns.reset()
                 clip_seq += 1
                 await websocket.send_json(
@@ -1705,9 +1735,10 @@ async def ws_interview(websocket: WebSocket) -> None:
                 # Manual/typed interviewer question -> existing AI flow.
                 question = (msg.get("text") or "").strip()
                 if question:
-                    await websocket.send_json(
-                        {"type": "stt_transcript", "text": question, "final": True}
-                    )
+                    if msg.get("echo") is not False:
+                        await websocket.send_json(
+                            {"type": "stt_transcript", "text": question, "final": True}
+                        )
                     await _enqueue_answer(
                         question,
                         msg.get("responseLength"),

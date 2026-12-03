@@ -14,6 +14,8 @@ const DEFAULTS: AppSettings = {
   guidanceFontSize: 15,
   background: 'sunshine', // yellow call-to-action by default; 'default' = original green
   bgVersion: 2,
+  autoGenerate: false,
+  sectionPauseMs: 2500,
 };
 
 /** Allowed AI Guidance text sizes (px). */
