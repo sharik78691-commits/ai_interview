@@ -127,6 +127,11 @@ export class InterviewerAudioService {
   /** Video tracks kept for the preview only; never recorded or sent. */
   private previewStream: MediaStream | null = null;
   private levelBuf = new Uint8Array(0);
+  /**
+   * Wall-clock time (Date.now) the interviewer was last heard (0 = never).
+   * The web Transcript closes a question section after a configurable pause.
+   */
+  lastVoiceAt = 0;
 
   /** Consecutive silent checks (~100ms each) that end a clip. */
   private readonly silenceTicksToCut = 10;
@@ -739,6 +744,7 @@ export class InterviewerAudioService {
         this.silentTicks = 0;
         this.clipHasSpeech = true;
         this.voicedMs += 100;
+        this.lastVoiceAt = Date.now();
         this._announceSpeech();
         if (this.pendingCount * CHUNK_MS >= MAX_CLIP_MS) void this._cutClip();
       }
@@ -761,6 +767,7 @@ export class InterviewerAudioService {
       this.clipHasSpeech = true;
       this.voicedMs += durationMs;
       this.silentMs = 0;
+      this.lastVoiceAt = Date.now();
       this._announceSpeech();
     } else {
       const wasSilentMs = this.silentMs;

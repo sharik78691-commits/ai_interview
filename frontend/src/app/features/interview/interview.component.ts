@@ -29,6 +29,14 @@ import { ErrorBannerComponent } from '../../shared/components/error-banner/error
 import { TimeFormatPipe } from '../../shared/pipes/time-format.pipe';
 import { RichTextPipe } from '../../shared/pipes/rich-text.pipe';
 import { SmoothText } from './smooth-text';
+import {
+  SECTION_PAUSE_OPTIONS_MS,
+  SectionTracker,
+  SpeakerSection,
+  clampPauseMs,
+  pauseFor,
+  worthAutoAnswer,
+} from './question-sections';
 
 /** View model for the adaptive Interview Answer Card. */
 export interface AnswerCard {
@@ -127,7 +135,7 @@ export const SHARE_SURFACE_LABELS: Record<SharedView['surface'], string> = {
   imports: [FormsModule, RouterLink, ErrorBannerComponent, TimeFormatPipe, RichTextPipe],
   templateUrl: './interview.component.html',
   // The shared-tab preview has its own sheet to keep each under the style budget.
-  styleUrls: ['./interview.component.css', './share-preview.css'],
+  styleUrls: ['./interview.component.css', './share-preview.css', './speaker-sections.css'],
 })
 export class InterviewComponent implements OnInit, OnDestroy {
   private transcription = inject(TranscriptionService);
@@ -141,6 +149,197 @@ export class InterviewComponent implements OnInit, OnDestroy {
   private route = inject(ActivatedRoute);
   /** True in the packaged desktop build (Auto Select + transparency slider). */
   readonly isDesktop = environment.electron;
+
+  // ------------------------------------------------------ manual answer mode
+  /**
+   * Web AND desktop: interviewer speech is NOT answered automatically
+   * (unless "Auto" is on). It is grouped into speaker sections (one per
+   * question, however long) and the user clicks "Generate answer".
+   */
+  readonly manualAnswers = true;
+  readonly sectionTracker = new SectionTracker();
+  /** Sections the user expanded to full height. */
+  expandedSections = new Set<number>();
+  /** Section whose text was just copied (-1 = none). */
+  copiedSectionId = -1;
+  private sectionListEl: HTMLElement | null = null;
+  /** Auto: a closed section that reads like a question is answered by itself. */
+  autoGenerate = false;
+  /** Interviewer pause (ms) that ends a question section (user-adjustable). */
+  sectionPauseMs = 2_500;
+  readonly pauseOptions = SECTION_PAUSE_OPTIONS_MS;
+  private sectionQuietTimer: ReturnType<typeof setInterval> | null = null;
+
+  toggleAutoGenerate(): void {
+    this.autoGenerate = !this.autoGenerate;
+    this.settings.save({ autoGenerate: this.autoGenerate });
+  }
+
+  onPauseChange(ms: number): void {
+    this.sectionPauseMs = clampPauseMs(ms);
+    this.settings.save({ sectionPauseMs: this.sectionPauseMs });
+  }
+
+  /** "2.5 s" label for a pause option. */
+  pauseLabel(ms: number): string {
+    return `${ms / 1000} s`;
+  }
+
+  /**
+   * Close the open section once the interviewer has been quiet for the pause.
+   * Quiet is measured from the last VOICED audio (not transcript arrival,
+   * which lags speech by the clip cut + STT), and only once every cut clip is
+   * transcribed — the end of the question may still be on its way.
+   * Returns the section it closed.
+   */
+  checkSectionQuiet(now = Date.now()): SpeakerSection | null {
+    const quiet = this.sectionQuietMs(now);
+    if (quiet === null) return null;
+    const closed = this.sectionTracker.closeIfQuiet(quiet, this.sectionPauseMs);
+    if (closed) this.onSectionClosed(closed);
+    return closed;
+  }
+
+  /** How long the interviewer has been quiet for the open section (null = keep it open). */
+  private sectionQuietMs(now: number): number | null {
+    const open = this.sectionTracker.current;
+    if (!open) return null;
+    if (this.audioBusy || this.clipQueue?.length) return null;
+    const voiceAt = this.capturingInterviewer ? this.interviewerAudio?.lastVoiceAt || 0 : 0;
+    return now - (voiceAt || open.updatedAt);
+  }
+
+  /** A section just closed: with Auto on, answer it if it is worth answering. */
+  private onSectionClosed(s: SpeakerSection): void {
+    if (this.autoGenerate && worthAutoAnswer(s)) this.generateForSection(s.id);
+  }
+
+  private startSectionQuietTimer(): void {
+    if (this.sectionQuietTimer) return;
+    // Outside Angular: the 4 Hz check only re-renders when a section closes.
+    this.zone.runOutsideAngular(() => {
+      this.sectionQuietTimer = setInterval(() => {
+        const open = this.sectionTracker.current;
+        const quiet = this.sectionQuietMs(Date.now());
+        if (!open || quiet === null) return;
+        if (quiet < pauseFor(open.segments[open.segments.length - 1], this.sectionPauseMs)) return;
+        this.zone.run(() => this.checkSectionQuiet());
+      }, 250);
+    });
+  }
+
+  @ViewChild('sectionList') set sectionListRef(ref: ElementRef<HTMLElement> | undefined) {
+    this.sectionListEl = ref?.nativeElement ?? null;
+  }
+
+  get sections(): SpeakerSection[] {
+    return this.sectionTracker.sections;
+  }
+
+  /** Sections newest-first for display (the tracker keeps them oldest-first). */
+  get sectionsNewestFirst(): SpeakerSection[] {
+    return this.sectionTracker.sections.slice().reverse();
+  }
+
+  /** The older section a section would merge into (shown below it), if any. */
+  olderSection(s: SpeakerSection): SpeakerSection | undefined {
+    const list = this.sectionTracker.sections;
+    const idx = list.indexOf(s);
+    return idx > 0 ? list[idx - 1] : undefined;
+  }
+
+  /** The open section still receiving speech (for the "New question" button). */
+  get openSection(): SpeakerSection | undefined {
+    return this.sectionTracker.current;
+  }
+
+  /** Long sections start collapsed (scrollable) so the list stays usable. */
+  isLongSection(s: SpeakerSection): boolean {
+    return s.segments.length > 5 || s.text.length > 450;
+  }
+
+  wordCount(s: SpeakerSection): number {
+    return s.text ? s.text.split(/\s+/).length : 0;
+  }
+
+  toggleSection(id: number): void {
+    if (this.expandedSections.has(id)) this.expandedSections.delete(id);
+    else this.expandedSections.add(id);
+  }
+
+  /** "Generate answer" on a speaker section: the whole section goes to the AI. */
+  generateForSection(id: number): void {
+    const s = this.sectionTracker.byId(id);
+    if (!s || s.status === 'generating' || !s.text) return;
+    this.sectionTracker.markGenerating(id);
+    this.askAI(s.text);
+  }
+
+  /** Re-show the answer generated earlier for this section. */
+  viewSectionAnswer(id: number): void {
+    const g = this.sectionTracker.byId(id)?.guidance;
+    if (!g) return;
+    this.guidance = g;
+    this.flash = false;
+    requestAnimationFrame(() => (this.flash = true));
+  }
+
+  mergeSection(id: number): void {
+    this.sectionTracker.mergeWithPrevious(id);
+    this.expandedSections.delete(id);
+  }
+
+  removeSection(id: number): void {
+    this.sectionTracker.remove(id);
+    this.expandedSections.delete(id);
+  }
+
+  /** "New question": the next speech starts its own section. */
+  startNewSection(): void {
+    const closed = this.sectionTracker.closeCurrent();
+    if (closed) this.onSectionClosed(closed);
+  }
+
+  clearSections(): void {
+    const busy = this.sectionTracker.generating;
+    this.sectionTracker.sections = busy ? [busy] : [];
+    this.expandedSections.clear();
+  }
+
+  async copySection(s: SpeakerSection): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(s.text);
+      this.copiedSectionId = s.id;
+      setTimeout(() => {
+        if (this.copiedSectionId === s.id) this.copiedSectionId = -1;
+      }, 2000);
+    } catch {
+      this.copiedSectionId = -1;
+    }
+  }
+
+  /** Final interviewer text -> its speaker section (manual mode only). */
+  private addSectionText(text: string): void {
+    const el = this.sectionListEl;
+    const atTop = !el || el.scrollTop < 80;
+    this.sectionTracker.add(text, Date.now());
+    if (atTop) this.scrollSections();
+  }
+
+  private scrollSections(): void {
+    setTimeout(() => {
+      const el = this.sectionListEl;
+      if (el) el.scrollTop = 0;
+      // A collapsed open section shows its newest lines.
+      el?.querySelectorAll<HTMLElement>('.sec-body.collapsed').forEach((b) => (b.scrollTop = b.scrollHeight));
+    });
+  }
+
+  /** Announce capture to the server (manual mode asks it not to auto-answer). */
+  private announceCapture(): void {
+    if (this.manualAnswers) this.ws.sendInterviewerAudioStart('audio/wav', { autoAnswer: false });
+    else this.ws.sendInterviewerAudioStart('audio/wav');
+  }
 
   entries: TranscriptEntry[] = [];
   interim = '';
@@ -410,6 +609,11 @@ export class InterviewComponent implements OnInit, OnDestroy {
     }
     this.responseLength = this.settings.value.responseLength;
     this.guidanceFontSize = this.settings.value.guidanceFontSize;
+    if (this.manualAnswers) {
+      this.autoGenerate = this.settings.value.autoGenerate === true;
+      this.sectionPauseMs = clampPauseMs(this.settings.value.sectionPauseMs);
+      this.startSectionQuietTimer();
+    }
     this.ws.connect();
     this.transcription.connect();
     this.micSupported = this.transcription.isSupported();
@@ -438,6 +642,8 @@ export class InterviewComponent implements OnInit, OnDestroy {
           this.guidance = g;
           this.thinking = false;
           this.flash = false;
+          // Manual mode: the answer belongs to the section being generated.
+          if (this.manualAnswers) this.sectionTracker.markAnswered(g);
           requestAnimationFrame(() => (this.flash = true));
         }
       }),
@@ -524,6 +730,10 @@ export class InterviewComponent implements OnInit, OnDestroy {
             // clear the "composing" spinner and stay on the existing answer.
             this.audioStatus = 'Answer ready';
             this.thinking = false;
+            if (this.manualAnswers) {
+              const s = this.sectionTracker.markAnswered();
+              if (s?.guidance) this.guidance = s.guidance;
+            }
           } else if (/Generating|processing/i.test(msg)) {
             this.audioStatus = 'Generating answer…';
           } else if (/listening|connected|reset/i.test(msg)) {
@@ -537,7 +747,13 @@ export class InterviewComponent implements OnInit, OnDestroy {
         // A clip that produced no transcript (silence, a cough, an STT error)
         // ends with clip_done: free the slot now instead of after the timeout.
         if (m['type'] === 'clip_done') this.releaseClipSlot();
-        if (m['type'] === 'error') this.thinking = false;
+        if (m['type'] === 'error') {
+          this.thinking = false;
+          // Only an AI failure fails the section (STT errors also arrive as "error").
+          if (this.manualAnswers && /AI response|server error/i.test(String(m['message'] ?? ''))) {
+            this.sectionTracker.markFailed();
+          }
+        }
       }),
       // Provisional streamed bullets (preview only, never the final answer).
       this.ws.streamPoints$.subscribe((pts) => (this.provisionalPoints = pts)),
@@ -567,7 +783,8 @@ export class InterviewComponent implements OnInit, OnDestroy {
     // speech; keep saying so instead of stepping back to "Transcribing".
     const answering = this.thinking && this.audioStatus === 'Generating answer…';
     if (!answering) this.audioStatus = 'Transcribing shared audio…';
-    this.thinking = true;
+    // Manual mode: a clip never starts an answer, so no "composing" spinner.
+    if (!this.manualAnswers) this.thinking = true;
     this.ws.sendAudioClip(clip.data, clip.mimeType, this.responseLength, undefined, {
       clip: clip.clip,
       cutAt: clip.cutAt,
@@ -586,7 +803,7 @@ export class InterviewComponent implements OnInit, OnDestroy {
    */
   private resumeCaptureOnServer(): void {
     if (!this.capturingInterviewer) return;
-    this.ws.sendInterviewerAudioStart('audio/wav');
+    this.announceCapture();
     this.dropStreamText();
     this.releaseClipSlot();
   }
@@ -622,6 +839,7 @@ export class InterviewComponent implements OnInit, OnDestroy {
     // above the transcript list, so it is NOT duplicated into entries —
     // the list stays for microphone / demo speech only.
     this.lastInterviewerText = t.text;
+    if (this.manualAnswers) this.addSectionText(t.text);
     // The final replaces its own clip's live text; a newer clip's stays.
     if (t.seq === undefined || t.seq >= this.interimSeq) {
       if (this.liveTyped.shown && this.interviewerInterim && !this.streamText && t.seq !== undefined) {
@@ -706,6 +924,8 @@ export class InterviewComponent implements OnInit, OnDestroy {
     if (this.levelRaf) cancelAnimationFrame(this.levelRaf);
     this.levelRaf = 0;
     if (this.streamHold) clearTimeout(this.streamHold);
+    if (this.sectionQuietTimer) clearInterval(this.sectionQuietTimer);
+    this.sectionQuietTimer = null;
     this.stopTimer();
     this.transcription.stop();
     void this.interviewerAudio.stop();
@@ -760,7 +980,7 @@ export class InterviewComponent implements OnInit, OnDestroy {
     if (this.liveAccess?.mode === 'denied') return; // the upgrade banner explains why
     try {
       await this.interviewerAudio.start();
-      this.ws.sendInterviewerAudioStart('audio/wav');
+      this.announceCapture();
       // A live session starts here too: the clock runs and the pill leaves Idle.
       this.startTimer();
     } catch {
@@ -807,7 +1027,7 @@ export class InterviewComponent implements OnInit, OnDestroy {
       // `started === false` means no loopback device exists yet; the service
       // has already flagged setup and the inline helper takes over.
       if (started) {
-        this.ws.sendInterviewerAudioStart('audio/wav');
+        this.announceCapture();
         // A live session starts here too: the clock runs and the pill leaves Idle.
         this.startTimer();
       }
@@ -894,12 +1114,28 @@ export class InterviewComponent implements OnInit, OnDestroy {
       this.audioStatus = 'Browser audio capture is unavailable. Please paste the question manually.';
       return;
     }
+    if (this.manualAnswers) {
+      // A typed question becomes its own section, answered right away.
+      const s = this.sectionTracker.addTyped(question, Date.now());
+      if (s) this.sectionTracker.markGenerating(s.id);
+      this.scrollSections();
+    }
+    this.askAI(question);
+  }
+
+  /** Send one question to the AI (WebSocket first, HTTP fallback). */
+  private askAI(question: string): void {
     this.audioStatus = 'Generating answer…';
     this.thinking = true;
     this.lastInterviewerText = question;
     this.lastQuestion = question;
     if (this.ws.isConnected()) {
-      this.ws.sendInterviewerQuestion(question, this.responseLength);
+      if (this.manualAnswers) {
+        // The section already shows the text: no transcript echo.
+        this.ws.sendInterviewerQuestion(question, this.responseLength, undefined, false);
+      } else {
+        this.ws.sendInterviewerQuestion(question, this.responseLength);
+      }
     } else {
       this.resumeService.analyzeQuestion(question, this.responseLength).subscribe({
         next: (g) => {

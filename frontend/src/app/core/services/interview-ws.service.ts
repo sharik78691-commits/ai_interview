@@ -399,10 +399,17 @@ export class InterviewWsService {
    */
   handshake$ = new Subject<void>();
 
-  /** Tell the backend we are starting to stream interviewer audio. */
-  sendInterviewerAudioStart(mimeType: string): void {
+  /**
+   * Tell the backend we are starting to stream interviewer audio.
+   * `autoAnswer: false` = manual answer mode: audio is only transcribed and
+   * the user picks what to answer (sent only when set, so the frame stays
+   * byte-identical for the auto mode).
+   */
+  sendInterviewerAudioStart(mimeType: string, opts?: { autoAnswer?: boolean }): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: 'interviewer_audio_start', mimeType }));
+      const frame: Record<string, unknown> = { type: 'interviewer_audio_start', mimeType };
+      if (opts?.autoAnswer === false) frame['autoAnswer'] = false;
+      this.ws.send(JSON.stringify(frame));
     }
   }
 
@@ -473,10 +480,15 @@ export class InterviewWsService {
     this.ws.send(JSON.stringify({ type: 'speech_pause', responseLength }));
   }
 
-  /** Manual interviewer question -> existing AI flow. */
-  sendInterviewerQuestion(text: string, responseLength = 'default', model?: string): void {
+  /**
+   * Manual interviewer question -> existing AI flow. `echo: false` stops the
+   * server from echoing it back as a transcript (the caller already shows it).
+   */
+  sendInterviewerQuestion(text: string, responseLength = 'default', model?: string, echo = true): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: 'interviewer_question', text, responseLength, model }));
+      const frame: Record<string, unknown> = { type: 'interviewer_question', text, responseLength, model };
+      if (!echo) frame['echo'] = false;
+      this.ws.send(JSON.stringify(frame));
       this.status$.next('thinking');
     }
   }

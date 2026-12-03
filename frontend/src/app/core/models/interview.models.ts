@@ -90,6 +90,10 @@ export interface AppSettings {
   background: string;
   /** Background-default version the saved `background` was chosen under. */
   bgVersion?: number;
+  /** Web interview: answer each detected question automatically (Auto button). */
+  autoGenerate?: boolean;
+  /** Web interview: interviewer pause (ms) that ends a question section. */
+  sectionPauseMs?: number;
 }
 
 export const RESPONSE_LENGTH_LABELS: Record<ResponseLength, string> = {

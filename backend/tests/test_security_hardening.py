@@ -172,9 +172,13 @@ def test_analyze_rate_limited_per_user(client, monkeypatch):
 
 
 def test_analyze_rejects_oversized_question(client):
+    from app.models.interview import MAX_QUESTION_CHARS
+
     register(client, "big@example.com")
     r = client.post(
-        "/api/interview/analyze", json={"question": "x" * 5000}, headers=csrf_headers(client)
+        "/api/interview/analyze",
+        json={"question": "x" * (MAX_QUESTION_CHARS + 1)},
+        headers=csrf_headers(client),
     )
     assert r.status_code == 422
 

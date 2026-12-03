@@ -15,8 +15,9 @@ class PrepareRequest(BaseModel):
 
 
 # Input caps bound LLM token spend per request. Resume/JD match the limit the
-# resume library already enforces.
-MAX_QUESTION_CHARS = 4000
+# resume library already enforces. Questions may be long pasted / read-out
+# prompts (50–90+ lines, e.g. a full case study), so the cap is generous.
+MAX_QUESTION_CHARS = 12000
 MAX_CONTEXT_CHARS = 500_000
 
 
