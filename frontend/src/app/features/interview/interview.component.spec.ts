@@ -715,6 +715,24 @@ describe('Manual answer mode (web): no auto answers', () => {
     return { c, ws };
   };
 
+  it('an older server echo of a sent question never becomes a new section (no Auto loop)', () => {
+    const { c, ws } = make();
+    c.autoGenerate = true;
+    for (let i = 0; i < 10; i++) {
+      c.onInterviewerTranscript({ text: `What is question number ${i}?`, final: true, seq: i });
+      const s = c.sections[c.sections.length - 1];
+      c.sectionTracker.closeCurrent();
+      c.generateForSection(s.id);
+      // Old backend ignores echo:false and echoes the question back (no seq).
+      c.onInterviewerTranscript({ text: s.text, final: true });
+      c.sectionTracker.markAnswered();
+    }
+    expect(c.sections.length).toBe(7);
+    expect(c.sectionsNewestFirst[0].text).toBe('What is question number 9?');
+    expect(new Set(c.sections.map((s) => s.text)).size).toBe(7);
+    expect(ws.sendInterviewerQuestion).toHaveBeenCalledTimes(10);
+  });
+
   it('shows the latest question on top; merge targets the older one below', () => {
     const { c } = make();
     const t = c.sectionTracker as SectionTracker;

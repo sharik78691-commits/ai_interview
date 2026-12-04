@@ -117,6 +117,8 @@ const STREAM_HOLD_MS = 2_500;
 export const MAX_QUEUED_CLIPS = 4;
 /** Frees the clip slot if the backend never answers for a clip (old backend / lost frame). */
 export const CLIP_SLOT_TIMEOUT_MS = 10_000;
+/** How long a sent question's transcript echo is recognised (and dropped). */
+const ASKED_ECHO_TTL_MS = 15_000;
 /** One interview session is capped at 1h 15m; interviewer audio stops automatically. */
 export const MAX_SESSION_SECONDS = 75 * 60;
 /** Remembers whether the user collapsed the shared-tab preview. */
@@ -339,6 +341,35 @@ export class InterviewComponent implements OnInit, OnDestroy {
   private announceCapture(): void {
     if (this.manualAnswers) this.ws.sendInterviewerAudioStart('audio/wav', { autoAnswer: false });
     else this.ws.sendInterviewerAudioStart('audio/wav');
+  }
+
+  /** Questions just sent to the AI, to drop an older server's transcript echo. */
+  private askedEchoes: { text: string; at: number }[] = [];
+
+  private static echoKey(text: string): string {
+    return text.replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  private rememberAsked(question: string): void {
+    const now = Date.now();
+    this.askedEchoes = (this.askedEchoes ?? []).filter((e) => now - e.at < ASKED_ECHO_TTL_MS);
+    this.askedEchoes.push({ text: InterviewComponent.echoKey(question), at: now });
+  }
+
+  /**
+   * True (and forgotten) when this final transcript is the echo of a question
+   * we just sent. Without this, an older backend's echo became a new section
+   * that Auto answered again, echoing again — a loop that flooded the
+   * 7-question history with one question and froze the Transcript.
+   */
+  private consumeAskedEcho(text: string): boolean {
+    const now = Date.now();
+    const key = InterviewComponent.echoKey(text);
+    const list = this.askedEchoes ?? [];
+    const idx = list.findIndex((e) => e.text === key && now - e.at < ASKED_ECHO_TTL_MS);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    return true;
   }
 
   entries: TranscriptEntry[] = [];
@@ -839,7 +870,7 @@ export class InterviewComponent implements OnInit, OnDestroy {
     // above the transcript list, so it is NOT duplicated into entries —
     // the list stays for microphone / demo speech only.
     this.lastInterviewerText = t.text;
-    if (this.manualAnswers) this.addSectionText(t.text);
+    if (this.manualAnswers && !this.consumeAskedEcho(t.text)) this.addSectionText(t.text);
     // The final replaces its own clip's live text; a newer clip's stays.
     if (t.seq === undefined || t.seq >= this.interimSeq) {
       if (this.liveTyped.shown && this.interviewerInterim && !this.streamText && t.seq !== undefined) {
@@ -1131,7 +1162,9 @@ export class InterviewComponent implements OnInit, OnDestroy {
     this.lastQuestion = question;
     if (this.ws.isConnected()) {
       if (this.manualAnswers) {
-        // The section already shows the text: no transcript echo.
+        // The section already shows the text: no transcript echo. An older
+        // server ignores echo:false, so remember the text to drop its echo.
+        this.rememberAsked(question);
         this.ws.sendInterviewerQuestion(question, this.responseLength, undefined, false);
       } else {
         this.ws.sendInterviewerQuestion(question, this.responseLength);
