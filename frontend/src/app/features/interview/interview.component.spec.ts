@@ -832,4 +832,43 @@ describe('Manual answer mode (web): no auto answers', () => {
     expect(c.checkSectionQuiet(10_000)?.status).toBe('ready');
     expect(ws.sendInterviewerQuestion).not.toHaveBeenCalled();
   });
+
+  it('turning Auto ON answers the newest question that already ended (only that one)', () => {
+    const { c, ws } = make();
+    const t = c.sectionTracker as SectionTracker;
+    t.add('What is a HashMap?', 0);
+    t.closeCurrent();
+    t.add('Explain wait, notify and notifyAll.', 60_000);
+    t.closeCurrent();
+    c.toggleAutoGenerate();
+    expect(c.autoGenerate).toBeTrue();
+    expect(ws.sendInterviewerQuestion).toHaveBeenCalledOnceWith(
+      'Explain wait, notify and notifyAll.', 'default', undefined, false,
+    );
+    expect(c.sections[1].status).toBe('generating');
+    expect(c.sections[0].status).toBe('ready');
+  });
+
+  it('Auto safety net answers a question that ended without the quiet close, never twice', () => {
+    const { c, ws } = make();
+    c.autoGenerate = true;
+    const t = c.sectionTracker as SectionTracker;
+    t.add('How does garbage collection work in Java?', 0);
+    t.closeCurrent(); // closed by a path that does not call onSectionClosed
+    c.autoAnswerPending();
+    t.markAnswered();
+    c.autoAnswerPending();
+    t.markGenerating(t.add('Unrelated?', 60_000)!.id); // supersedes nothing answered
+    c.autoAnswerPending();
+    expect(ws.sendInterviewerQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it('Auto OFF: nothing pending is answered', () => {
+    const { c, ws } = make();
+    const t = c.sectionTracker as SectionTracker;
+    t.add('What is polymorphism?', 0);
+    t.closeCurrent();
+    c.autoAnswerPending();
+    expect(ws.sendInterviewerQuestion).not.toHaveBeenCalled();
+  });
 });

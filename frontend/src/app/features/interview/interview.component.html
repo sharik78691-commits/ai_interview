@@ -336,6 +336,16 @@
           <!-- Manual answer mode (web): one section per interviewer question,
                however long. Nothing is answered until "Generate answer". -->
           <div class="sections" #sectionList data-testid="speaker-sections">
+            <!-- Live line first: what the interviewer is saying right now sits
+                 just under the "Transcript" header, above the newest section. -->
+            @if (audioPaused) {
+              <div class="entry iv interim"><p>Paused — the AI is not listening. Click Resume to continue.</p></div>
+            } @else if (liveTranscript) {
+              <div class="entry iv interim" data-testid="live-listening">
+                <div class="entry-head"><span class="who">Listening…</span></div>
+                <p>{{ liveTranscript }}</p>
+              </div>
+            }
             @for (s of sectionsNewestFirst; track s.id; let i = $index) {
               <div
                 class="entry iv section"
@@ -403,14 +413,7 @@
                 </div>
               </div>
             }
-            @if (audioPaused) {
-              <div class="entry iv interim"><p>Paused — the AI is not listening. Click Resume to continue.</p></div>
-            } @else if (liveTranscript) {
-              <div class="entry iv interim">
-                <div class="entry-head"><span class="who">Listening…</span></div>
-                <p>{{ liveTranscript }}</p>
-              </div>
-            } @else if (!sections.length) {
+            @if (!audioPaused && !liveTranscript && !sections.length) {
               <p class="muted small empty">
                 Listening for the interviewer… Each question shows up here as its own section — even a
                 long, multi-paragraph one. A section ends when the interviewer pauses for {{ pauseLabel(sectionPauseMs) }}.

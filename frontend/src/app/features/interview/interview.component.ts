@@ -175,6 +175,27 @@ export class InterviewComponent implements OnInit, OnDestroy {
   toggleAutoGenerate(): void {
     this.autoGenerate = !this.autoGenerate;
     this.settings.save({ autoGenerate: this.autoGenerate });
+    // Turning Auto ON also answers the question that just ended unanswered.
+    if (this.autoGenerate) this.autoAnswerPending();
+  }
+
+  /**
+   * The newest section, if Auto should answer it now: it ended (ready),
+   * was never answered, reads like a question, and nothing is generating.
+   * Only the newest one — older questions are never answered in a burst.
+   */
+  private pendingAutoSection(): SpeakerSection | undefined {
+    if (!this.autoGenerate || this.sectionTracker.generating) return undefined;
+    const list = this.sectionTracker.sections;
+    const last = list[list.length - 1];
+    if (!last || last.status !== 'ready' || last.guidance || last.autoTried) return undefined;
+    return worthAutoAnswer(last) ? last : undefined;
+  }
+
+  /** Auto safety net: answer the newest ended question however it closed. */
+  autoAnswerPending(): void {
+    const s = this.pendingAutoSection();
+    if (s) this.generateForSection(s.id);
   }
 
   onPauseChange(ms: number): void {
@@ -221,6 +242,12 @@ export class InterviewComponent implements OnInit, OnDestroy {
     // Outside Angular: the 4 Hz check only re-renders when a section closes.
     this.zone.runOutsideAngular(() => {
       this.sectionQuietTimer = setInterval(() => {
+        // A question that ended without being answered (e.g. it split off
+        // when new speech began) still gets its Auto answer.
+        if (this.pendingAutoSection()) {
+          this.zone.run(() => this.autoAnswerPending());
+          return;
+        }
         const open = this.sectionTracker.current;
         const quiet = this.sectionQuietMs(Date.now());
         if (!open || quiet === null) return;
