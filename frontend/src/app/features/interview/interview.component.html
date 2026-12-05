@@ -298,13 +298,13 @@
                 [class.on]="autoGenerate"
                 (click)="toggleAutoGenerate()"
                 [attr.aria-pressed]="autoGenerate"
-                [title]="autoGenerate ? 'Auto ON: each question is answered when the interviewer pauses' : 'Auto OFF: click Generate answer on a section'"
+                [title]="autoGenerate ? 'Auto Answer ON: each question is answered when the interviewer pauses' : 'Auto Answer OFF: click Generate answer on a section'"
                 data-testid="auto-toggle"
               >
-                {{ autoGenerate ? '⚡ Auto: ON' : '⚡ Auto: OFF' }}
+                {{ autoGenerate ? '⚡ Auto Answer: ON' : '⚡ Auto Answer: OFF' }}
               </button>
               <label class="pause-pick" title="How long the interviewer must stay quiet before a question section closes">
-                Pause
+                Wait After Interviewer Speaks
                 <select [ngModel]="sectionPauseMs" (ngModelChange)="onPauseChange($event)" data-testid="pause-select">
                   @for (ms of pauseOptions; track ms) {
                     <option [ngValue]="ms">{{ pauseLabel(ms) }}</option>
@@ -336,6 +336,16 @@
           <!-- Manual answer mode (web): one section per interviewer question,
                however long. Nothing is answered until "Generate answer". -->
           <div class="sections" #sectionList data-testid="speaker-sections">
+            <!-- Live line first: what the interviewer is saying right now sits
+                 just under the "Transcript" header, above the newest section. -->
+            @if (audioPaused) {
+              <div class="entry iv interim"><p>Paused — the AI is not listening. Click Resume to continue.</p></div>
+            } @else if (liveTranscript) {
+              <div class="entry iv interim" data-testid="live-listening">
+                <div class="entry-head"><span class="who">Listening…</span></div>
+                <p>{{ liveTranscript }}</p>
+              </div>
+            }
             @for (s of sectionsNewestFirst; track s.id; let i = $index) {
               <div
                 class="entry iv section"
@@ -403,21 +413,14 @@
                 </div>
               </div>
             }
-            @if (audioPaused) {
-              <div class="entry iv interim"><p>Paused — the AI is not listening. Click Resume to continue.</p></div>
-            } @else if (liveTranscript) {
-              <div class="entry iv interim">
-                <div class="entry-head"><span class="who">Listening…</span></div>
-                <p>{{ liveTranscript }}</p>
-              </div>
-            } @else if (!sections.length) {
+            @if (!audioPaused && !liveTranscript && !sections.length) {
               <p class="muted small empty">
                 Listening for the interviewer… Each question shows up here as its own section — even a
                 long, multi-paragraph one. A section ends when the interviewer pauses for {{ pauseLabel(sectionPauseMs) }}.
                 @if (autoGenerate) {
-                  Auto is ON: each question is answered as soon as it ends.
+                  Auto Answer is ON: each question is answered as soon as it ends.
                 } @else {
-                  Click <strong>✨ Generate answer</strong> when you want the AI to answer it, or turn on <strong>Auto</strong>.
+                  Click <strong>✨ Generate answer</strong> when you want the AI to answer it, or turn on <strong>Auto Answer</strong>.
                 }
               </p>
             }
@@ -687,10 +690,10 @@
             <p class="muted small empty">
               @if (manualAnswers) {
                 @if (autoGenerate) {
-                  Auto is ON: answers appear here as soon as the interviewer finishes a question.
+                  Auto Answer is ON: answers appear here as soon as the interviewer finishes a question.
                 } @else {
                   Answers appear here only when you ask. Click <strong>✨ Generate answer</strong> on a
-                  speaker section in the Transcript, or turn on <strong>Auto</strong>.
+                  speaker section in the Transcript, or turn on <strong>Auto Answer</strong>.
                 }
               } @else {
                 Guidance appears here once a question is detected. Try the Demo button to see it in

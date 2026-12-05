@@ -715,6 +715,24 @@ describe('Manual answer mode (web): no auto answers', () => {
     return { c, ws };
   };
 
+  it('an older server echo of a sent question never becomes a new section (no Auto loop)', () => {
+    const { c, ws } = make();
+    c.autoGenerate = true;
+    for (let i = 0; i < 10; i++) {
+      c.onInterviewerTranscript({ text: `What is question number ${i}?`, final: true, seq: i });
+      const s = c.sections[c.sections.length - 1];
+      c.sectionTracker.closeCurrent();
+      c.generateForSection(s.id);
+      // Old backend ignores echo:false and echoes the question back (no seq).
+      c.onInterviewerTranscript({ text: s.text, final: true });
+      c.sectionTracker.markAnswered();
+    }
+    expect(c.sections.length).toBe(7);
+    expect(c.sectionsNewestFirst[0].text).toBe('What is question number 9?');
+    expect(new Set(c.sections.map((s) => s.text)).size).toBe(7);
+    expect(ws.sendInterviewerQuestion).toHaveBeenCalledTimes(10);
+  });
+
   it('shows the latest question on top; merge targets the older one below', () => {
     const { c } = make();
     const t = c.sectionTracker as SectionTracker;
@@ -812,6 +830,45 @@ describe('Manual answer mode (web): no auto answers', () => {
     c.onInterviewerTranscript({ text: 'Okay, thank you.', final: true, seq: 0 });
     audioOf(c).lastVoiceAt = 1_000;
     expect(c.checkSectionQuiet(10_000)?.status).toBe('ready');
+    expect(ws.sendInterviewerQuestion).not.toHaveBeenCalled();
+  });
+
+  it('turning Auto ON answers the newest question that already ended (only that one)', () => {
+    const { c, ws } = make();
+    const t = c.sectionTracker as SectionTracker;
+    t.add('What is a HashMap?', 0);
+    t.closeCurrent();
+    t.add('Explain wait, notify and notifyAll.', 60_000);
+    t.closeCurrent();
+    c.toggleAutoGenerate();
+    expect(c.autoGenerate).toBeTrue();
+    expect(ws.sendInterviewerQuestion).toHaveBeenCalledOnceWith(
+      'Explain wait, notify and notifyAll.', 'default', undefined, false,
+    );
+    expect(c.sections[1].status).toBe('generating');
+    expect(c.sections[0].status).toBe('ready');
+  });
+
+  it('Auto safety net answers a question that ended without the quiet close, never twice', () => {
+    const { c, ws } = make();
+    c.autoGenerate = true;
+    const t = c.sectionTracker as SectionTracker;
+    t.add('How does garbage collection work in Java?', 0);
+    t.closeCurrent(); // closed by a path that does not call onSectionClosed
+    c.autoAnswerPending();
+    t.markAnswered();
+    c.autoAnswerPending();
+    t.markGenerating(t.add('Unrelated?', 60_000)!.id); // supersedes nothing answered
+    c.autoAnswerPending();
+    expect(ws.sendInterviewerQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it('Auto OFF: nothing pending is answered', () => {
+    const { c, ws } = make();
+    const t = c.sectionTracker as SectionTracker;
+    t.add('What is polymorphism?', 0);
+    t.closeCurrent();
+    c.autoAnswerPending();
     expect(ws.sendInterviewerQuestion).not.toHaveBeenCalled();
   });
 });

@@ -27,6 +27,8 @@ export interface SpeakerSection {
   status: SectionStatus;
   /** The answer generated for this section (re-shown on "View answer"). */
   guidance?: AIInterviewResponse;
+  /** An answer was already requested (Auto never asks again on its own). */
+  autoTried?: boolean;
 }
 
 /** Default interviewer pause that ends a question section. */
@@ -155,6 +157,7 @@ export class SectionTracker {
     // The merged text is a new question: any old answer no longer matches it.
     prev.status = cur.status === 'open' ? 'open' : 'ready';
     prev.guidance = undefined;
+    prev.autoTried = undefined;
     this.refresh(prev);
     this.sections.splice(idx, 1);
     return prev;
@@ -176,6 +179,7 @@ export class SectionTracker {
     const prev = this.generating;
     if (prev && prev !== s) prev.status = prev.guidance ? 'answered' : 'ready';
     s.status = 'generating';
+    s.autoTried = true;
     return s;
   }
 
